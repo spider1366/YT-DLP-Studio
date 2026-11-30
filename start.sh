@@ -2,8 +2,9 @@
 set -eu
 
 mkdir -p "${DEFAULT_SAVE_DIR:-/data/downloads}"
-mkdir -p "${APP_CACHE_DIR:-/data/cache}"
 mkdir -p "${APP_TEMP_DIR:-/data/tmp}"
+# Disk-backed scratch, never tmpfs.
+mkdir -p "${GTA6_SCRATCH_DIR:-$HOME/.cache/gta6_work}"
 
 exec python -m gunicorn \
   --workers 1 \

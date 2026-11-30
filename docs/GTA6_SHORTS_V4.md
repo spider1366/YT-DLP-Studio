@@ -117,12 +117,20 @@ After all clips pass, remove scratch and intermediate files; leave only final MP
 
 | Script step | App surface |
 |---|---|
-| 0. Tools check | `GET /api/tools/check` (workflow bar shows `ffmpeg / ffprobe / yt-dlp / youtube-transcript-api`) |
+| 0. Tools check | `GET /api/tools/check` (the header shows `ffmpeg / ffprobe / yt-dlp / youtube-transcript-api`) |
 | 1. Captions before video | `POST /api/clips/plan` → transcript via `youtube-transcript-api` (yt-dlp subtitle fallback), captions cached in `GTA6_SCRATCH_DIR`; **nothing is downloaded**. If there is no caption track the UI offers the opt-in speech-model fallback (`asr_fallback`, `ASR_MODEL=small`) and the words are flagged for manual checking. |
-| 1. Clip list | `clips.md` written to `GTA6_SCRATCH_DIR` and shown in the **clips.md (Step 1)** tab; also returned as `clips_md` |
-| 2. Wait for the command | Export stays locked until “I approve these clips” is ticked; approval does not auto-render |
+| 1. Clip list | `clips.md` written to `GTA6_SCRATCH_DIR` and shown in the app's **clips.md** card; also returned as `clips_md` |
+| 2. Wait for the command | **Export approved clips** stays locked until “I approve these clips” is ticked; approving never starts a render |
 | 3. Partial download | `POST /api/clip` → `yt-dlp --download-sections` with `bv*[height<=1440]`, ±3s padding, `--force-keyframes-at-cuts`, one ±3s retry, 1080p fallback |
 | 4. Render once | One `ffmpeg` pass: blurred bg + 1080×1440 gameplay at y=236, pink badge/progress, optional 320×180 face-cam PiP, word-by-word ASS captions (`y=1510`, `y≈1470` for burned-in), `-ss`/`-t`, CRF 16, AAC 256k/48k stereo, `+faststart`, −14 LUFS / −1 dBTP |
-| 5. QA and deliver | `qa_check_mp4` (ffprobe + full decode + loudness) and two still previews from the final render; queue card lists filename, duration and QA verdict; scratch is cleaned |
+| 5. QA and deliver | `qa_check_mp4` (ffprobe + full decode + loudness) and two still previews from the final render; the queue lists filename, duration and QA verdict; scratch is cleaned |
 
 Environment knobs for every constant above are listed in `DEPLOYMENT.md` and `.env.example`.
+
+## App scope
+
+The studio is intentionally narrow: **Shorts only**. It plans from the transcript,
+renders the approved sections and reports QA. There is no full-video downloader,
+no zero-shot/embedding "AI cuts" endpoint and no model weights to download — the
+only optional model is the opt-in speech fallback (`faster-whisper`) for sources
+with no caption track.
