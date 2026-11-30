@@ -1,9 +1,19 @@
+# keep the build context tiny: code only
 .git
 .gitignore
+.github
+demo
+docs
+tests
 __pycache__/
+*.py[cod]
 .cache/
 .tmp/
-*.pyc
-*.pyo
-*.pyd
+gta6_shorts/
+.venv/
 *.log
+*.md
+!DEPLOYMENT.md
+.env
+.env.*
+test_app.py

@@ -6,7 +6,7 @@ one render per clip, one QA pass. No model weights, no GPU, no database.
 ## Run
 
 - Local dev: `python app.py`
-- Production-like: `sh ./start.sh` (gunicorn, 1 worker, threads)
+- Container/server: `sh ./start.sh` (gunicorn, 1 worker, threads)
 - Docker: `docker build -t gta6-shorts-studio .`
   `docker run --rm -p 8000:8000 --env-file .env -v gta6_data:/data gta6-shorts-studio`
 
@@ -14,7 +14,8 @@ one render per clip, one QA pass. No model weights, no GPU, no database.
 
 - `ffmpeg` + `ffprobe` on `PATH` (Docker image installs them)
 - `fonts-dejavu-core` for the ASS caption fallback font
-- Python packages: Flask, gunicorn, yt-dlp, youtube-transcript-api
+- Python packages: Flask, gunicorn, yt-dlp, youtube-transcript-api — 4.6 MB of
+  pure-python wheels, no torch/transformers/numpy. Boot-time model downloads: none.
 - Optional: `pip install faster-whisper` enables the speech-model fallback for
   sources with no caption track (`asr_fallback` in `/api/clips/plan`, `ASR_MODEL`, default `small`)
 

@@ -12,16 +12,20 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# ffmpeg + ffprobe + DejaVu fonts (the ASS caption fallback) are the only OS deps.
+# ffmpeg + ffprobe + DejaVu fonts are the only OS dependencies.
+# --no-install-recommends avoids pulling every recommended extra.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg ca-certificates fonts-dejavu-core \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
 COPY requirements.txt ./
-RUN python -m pip install --upgrade pip \
-    && python -m pip install -r requirements.txt
+# No build toolchain needed: every dependency is a pure-python wheel.
+RUN python -m pip install --no-cache-dir --no-compile -r requirements.txt
 
-COPY . .
+COPY app.py ai_helper.py config.py start.sh Procfile runtime.txt ./
+COPY docs ./docs
+COPY static ./static
 
 EXPOSE 8000
 
