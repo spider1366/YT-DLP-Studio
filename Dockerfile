@@ -7,12 +7,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8000 \
     DEFAULT_SAVE_DIR=/data/downloads \
     APP_CACHE_DIR=/data/cache \
-    APP_TEMP_DIR=/data/tmp
+    APP_TEMP_DIR=/data/tmp \
+    GTA6_SCRATCH_DIR=/data/cache/gta6_work \
+    GTA6_OUTPUT_DIR=/data/downloads/gta6_shorts
 
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg ca-certificates libgomp1 \
+    && apt-get install -y --no-install-recommends ffmpeg ca-certificates libgomp1 fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt ./

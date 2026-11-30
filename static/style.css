@@ -42,6 +42,7 @@
     /* Layout */
     --topnav-h:   44px;
     --statusbar-h:26px;
+    --wfbar-h:    34px;
     --left-w:     280px;
     --right-w:    220px;
 }
@@ -154,9 +155,133 @@ button { cursor:pointer; border:none; background:none; }
 /* ============================================================
    APP LAYOUT: Left | Main | Right
    ============================================================ */
-.app-layout {
+/* GTA 6 Shorts v4 workflow bar (script.md Steps 1-5) */
+.workflow-bar {
     position: fixed;
     top: var(--topnav-h);
+    left: 0; right: 0;
+    height: var(--wfbar-h);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 14px;
+    background: linear-gradient(90deg, rgba(244,143,177,.06), rgba(79,195,247,.06));
+    border-bottom: 1px solid var(--c-border);
+    font-size: 10px;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    overflow: hidden;
+    z-index: 150;
+}
+.wf-step {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--c-border);
+    background: rgba(255,255,255,.02);
+    color: var(--c-txt-dim);
+    white-space: nowrap;
+    transition: var(--trs);
+}
+.wf-step.active {
+    color: #14040c;
+    border-color: var(--c-pink);
+    background: var(--c-pink);
+    box-shadow: 0 0 12px rgba(244,143,177,.45);
+    font-weight: 700;
+}
+.wf-arrow { color: var(--c-txt-dim); }
+.wf-tools {
+    margin-left: auto;
+    color: var(--c-txt-sub);
+    text-transform: none;
+    letter-spacing: 0;
+    font-family: var(--mono);
+    font-size: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 46%;
+}
+
+/* v4 option check rows (face-cam / burned-in / captions) */
+.check-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    font-size: 10.5px;
+    color: var(--c-txt-sub);
+    padding: 3px 0;
+    cursor: pointer;
+    line-height: 1.45;
+}
+.check-row input[type="checkbox"] {
+    appearance: none;
+    width: 12px; height: 12px;
+    margin-top: 1px;
+    border: 1px solid var(--c-txt-dim);
+    border-radius: 3px;
+    background: var(--c-bg);
+    cursor: pointer;
+    flex-shrink: 0;
+    position: relative;
+    transition: var(--trs);
+}
+.check-row input[type="checkbox"]:checked {
+    background: var(--c-pink);
+    border-color: var(--c-pink);
+}
+.check-row input[type="checkbox"]:checked::after {
+    content: "";
+    position: absolute;
+    left: 3px; top: 0px;
+    width: 4px; height: 7px;
+    border: solid #14040c;
+    border-width: 0 2px 2px 0;
+    transform: rotate(42deg);
+}
+.check-row:hover { color: var(--c-txt); }
+
+.region-rating { color: var(--c-pink); font-size: 10px; letter-spacing: 1px; margin-left: 4px; }
+
+.delivered-list { display:flex; flex-direction:column; gap:3px; padding:6px 8px; border-top:1px solid var(--c-border); }
+.delivered-item { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:10px; }
+.delivered-name { color:var(--c-txt-sub); font-family:var(--mono); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.delivered-meta { color:var(--c-green); font-size:9.5px; white-space:nowrap; }
+
+.v4-toggles {
+    border: 1px solid var(--c-border);
+    border-left: 2px solid var(--c-pink);
+    border-radius: var(--rs);
+    padding: 6px 8px;
+    margin: 8px 0;
+    background: rgba(244,143,177,.04);
+}
+.v4-note { text-align: left; line-height: 1.5; color: var(--c-txt-dim); }
+
+/* v4 clips.md (Step 1 deliverable) tab */
+.clipsmd-wrap { display: flex; flex-direction: column; gap: 8px; padding: 10px; overflow: hidden; height: 100%; }
+.clipsmd-pre {
+    flex: 1;
+    overflow: auto;
+    margin: 0;
+    padding: 12px;
+    background: var(--c-bg);
+    border: 1px solid var(--c-border);
+    border-left: 2px solid var(--c-pink);
+    border-radius: var(--r);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    line-height: 1.6;
+    color: var(--c-txt-sub);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.app-layout {
+    position: fixed;
+    top: calc(var(--topnav-h) + var(--wfbar-h));
     bottom: var(--statusbar-h);
     left: 0; right: 0;
     display: grid;

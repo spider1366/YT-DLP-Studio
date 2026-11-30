@@ -182,120 +182,295 @@ def run_download_process(task):
     except Exception as e:
         return False, str(e)
 
+def _find_downloaded_file(base_without_ext):
+    """Find yt-dlp output for a section download (mkv merged)."""
+    for ext in (".mkv", ".mp4", ".webm"):
+        p = base_without_ext + ext
+        if os.path.exists(p):
+            return p
+    # Fallback: glob
+    matches = glob.glob(base_without_ext + ".*")
+    return matches[0] if matches else None
+
+
+def _probe_duration(path):
+    try:
+        out = subprocess.run(
+            [APP_CONFIG.ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path],
+            capture_output=True, text=True, timeout=30,
+        )
+        return float(out.stdout.strip())
+    except Exception:
+        return 0.0
+
+
+def _probe_cut_start(path, requested_start):
+    """
+    Step 3: find the section's ACTUAL cut start so the trim offset is measured,
+    not guessed. yt-dlp records the requested section start in the container
+    metadata; then ffprobe packets tell us where the first frames really land.
+    """
+    if not path or not os.path.exists(path):
+        return requested_start, "missing"
+    # 1) yt-dlp stores the requested section start in container metadata.
+    try:
+        meta = subprocess.run(
+            [APP_CONFIG.ffprobe_bin, "-v", "error", "-show_entries",
+             "format_tags=start_time,section_start", "-of", "json", path],
+            capture_output=True, text=True, timeout=30,
+        )
+        tags = json.loads(meta.stdout or "{}").get("format", {}).get("tags", {}) or {}
+        for key in ("section_start", "start_time"):
+            raw = tags.get(key)
+            if raw is not None:
+                try:
+                    return float(raw), f"metadata:{key}"
+                except ValueError:
+                    pass
+    except Exception:
+        pass
+    # 2) first video packet PTS after ffprobe's own seek.
+    try:
+        out = subprocess.run(
+            [APP_CONFIG.ffprobe_bin, "-v", "error", "-read_intervals",
+             f"{requested_start:.3f}%+#1", "-select_streams", "v:0",
+             "-show_entries", "packet=pts_time", "-of", "csv=p=0", path],
+            capture_output=True, text=True, timeout=30,
+        )
+        first = (out.stdout or "").strip().splitlines()[0].strip().strip(",")
+        if first:
+            return float(first), "packet"
+    except Exception:
+        pass
+    return requested_start, "requested"
+
+
 def run_clip_export(task):
+    """
+    GTA 6 Shorts v4 Steps 3-5 (script.md):
+    3. Download ONLY planned sections (1440p max, padded ~3s, --download-sections,
+       --force-keyframes-at-cuts, retry once shifted ±3s, fallback 1080p).
+    4. Caption/compose/render once: 1080x1920/60 H.264, blurred bg + 3:4 gameplay
+       foreground, pink Vice City badge/progress, optional 320x180 face-cam PiP,
+       word-by-word ASS captions, -14 LUFS / -1 dBTP, CRF16, AAC 256k/48kHz.
+    5. QA (ffprobe + decode + loudness), cleanup scratch, leave only finals.
+    Never downloads the full source or defaults to 4K.
+    """
     task_id = task['id']
     url = task['url']
     save_dir = task['save_dir']
-    regions = task['regions'] # list of {start, end, label, enabled}
-    
-    update_task(task_id, status='downloading', progress=0.0)
-    
-    # To clip a video, we first download the full best quality video to a temp file,
-    # then clip it into multiple parts, and then delete the temp full file.
+    regions = task['regions']  # list of {start, end, label, enabled}
+    facecam = bool(task.get('facecam', False))
+    burned_in = bool(task.get('burned_in', False))
+    captions = task.get('captions') or []  # [{start,dur,text}] from step 1, optional
+    if not captions:
+        # Step 1 normally supplies these; if the user skipped planning, fetch the
+        # transcript here (still no extra video download) so captions are never lost.
+        try:
+            captions = ai_helper.fetch_transcript_captions(url) or []
+        except Exception as exc:
+            print(f"[clip] caption fetch failed, rendering without captions: {exc}")
+            captions = []
+
+    update_task(task_id, status='downloading', progress=0.0, speed="N/A", eta="downloading sections...")
+
+    # Disk-backed scratch (not /tmp tmpfs) per script
     temp_dir = _clip_temp_dir(task_id)
     os.makedirs(temp_dir, exist_ok=True)
-    temp_full_path = os.path.join(temp_dir, f"full_{task_id}.mp4")
-    
-    # Download full video temporarily
-    dl_args = [APP_CONFIG.yt_dlp_bin, "--no-playlist", "-f", "mp4/best", "-o", temp_full_path, url]
-    
+    os.makedirs(save_dir, exist_ok=True)
+
+    enabled_regions = [r for r in regions if r.get('enabled', True)]
+    if not enabled_regions:
+        return False, "No enabled regions"
+
+    # Video title for filenames
+    video_title = clean_filename(task.get('title') or "clip")
     try:
-        p_dl = _run_subprocess(
-            dl_args,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1
+        meta_process = subprocess.run(
+            [APP_CONFIG.yt_dlp_bin, "--get-title", url],
+            capture_output=True, text=True, check=True, **_subprocess_creation_kwargs()
         )
-        update_task(task_id, process=p_dl)
-        
-        while True:
-            line = p_dl.stdout.readline()
-            if not line:
-                break
-            line = line.strip()
-            if "[download]" in line:
-                pct, spd, eta = parse_ytdlp_progress(line)
-                update_args = {}
-                if pct is not None:
-                    update_args['progress'] = pct * 0.9 # Save 10% for clipping
-                if spd is not None:
-                    update_args['speed'] = spd
-                if eta is not None:
-                    update_args['eta'] = eta
-                if update_args:
-                    update_task(task_id, **update_args)
-                    
-        p_dl.wait()
-        
-        if p_dl.returncode != 0:
-            if tasks.get(task_id, {}).get('status') == 'cancelled':
-                cleanup_temp_files(temp_full_path, temp_dir)
-                return False, "Cancelled"
-            cleanup_temp_files(temp_full_path, temp_dir)
-            return False, f"Failed to download video for clipping (exit code {p_dl.returncode})"
-            
-        # Get actual video title (we can extract from metadata or use default)
-        video_title = "clip"
-        try:
-            meta_process = subprocess.run(
-                [APP_CONFIG.yt_dlp_bin, "--get-title", url],
-                capture_output=True,
-                text=True,
-                check=True,
-                **_subprocess_creation_kwargs()
-            )
+        if meta_process.stdout.strip():
             video_title = clean_filename(meta_process.stdout.strip())
-        except Exception:
-            pass
-            
-        # Perform clipping using ffmpeg
-        update_task(task_id, status='clipping', progress=90.0, speed="N/A", eta="clipping...")
-        
-        enabled_regions = [r for r in regions if r.get('enabled', True)]
+    except Exception:
+        pass
+
+    try:
         for i, r in enumerate(enabled_regions):
-            start = r['start']
-            end = r['end']
+            if tasks.get(task_id, {}).get('status') == 'cancelled':
+                return False, "Cancelled"
+            start = float(r['start'])
+            end = float(r['end'])
             label = clean_filename(r.get('label') or f"segment_{i+1}")
-            
-            output_filename = f"{video_title}_{label}.mp4"
+            planned_duration = max(0.1, end - start)
+
+            # ---- Step 3: section download (padded) ----
+            raw_base = os.path.join(temp_dir, f"raw_{i}")
+            dl_cmd = ai_helper.build_section_download_command(url, start, end, raw_base)
+            update_task(task_id, status='downloading', progress=float(i * 20), speed="N/A", eta=f"section {i+1}/{len(enabled_regions)}...")
+            p_dl = _run_subprocess(dl_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+            update_task(task_id, process=p_dl)
+            while True:
+                line = p_dl.stdout.readline()
+                if not line:
+                    break
+                line = line.strip()
+                if "[download]" in line:
+                    pct, spd, eta = parse_ytdlp_progress(line)
+                    if pct is not None:
+                        update_task(task_id, progress=float(i * 20 + pct * 0.2), speed=spd or "N/A", eta=eta or "downloading...")
+            p_dl.wait()
+            raw_path = _find_downloaded_file(raw_base)
+
+            # Retry once shifted ±3s on failure (HTTP 403 / section-cut failure), then 1080p fallback
+            shifted = False
+            if p_dl.returncode != 0 or not raw_path:
+                if tasks.get(task_id, {}).get('status') == 'cancelled':
+                    return False, "Cancelled"
+                shifted_start = max(0.0, start + 3.0)
+                shifted_end = end + 3.0
+                retry_cmd = ai_helper.build_section_download_command(url, shifted_start, shifted_end, raw_base)
+                print(f"[clip] section download failed, retrying shifted +3s for '{label}'")
+                p_dl2 = _run_subprocess(retry_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+                update_task(task_id, process=p_dl2)
+                p_dl2.wait()
+                raw_path = _find_downloaded_file(raw_base)
+                if p_dl2.returncode != 0 or not raw_path:
+                    # 1080p fallback: same window, lower max height
+                    fallback_cmd = ai_helper.build_section_download_command(url, start, end, raw_base, max_height=1080)
+                    p_dl3 = _run_subprocess(fallback_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+                    update_task(task_id, process=p_dl3)
+                    p_dl3.wait()
+                    raw_path = _find_downloaded_file(raw_base)
+                    if p_dl3.returncode != 0 or not raw_path:
+                        return False, f"Failed to download section '{label}' (exit code {p_dl3.returncode})"
+                else:
+                    start, end = shifted_start, shifted_end
+                    shifted = True
+
+            # Record the ACTUAL padded-cut start and derive the trim offset from it
+            # (never assume the download began exactly at start - pad).
+            pad = APP_CONFIG.download_pad_seconds
+            # A shifted retry re-downloaded a DIFFERENT window; recompute the audio
+            # offset against that new download (never reuse the old assumption).
+            requested_dl_start = max(0.0, start - pad) + (3.0 if shifted else 0.0)
+            actual_duration = _probe_duration(raw_path)
+            actual_cut_start, cut_source = _probe_cut_start(raw_path, requested_dl_start)
+            trim_start = max(0.0, start - actual_cut_start)
+            if cut_source != "requested":
+                print(f"[clip] '{label}' actual cut start {actual_cut_start:.3f}s "
+                      f"(source={cut_source}) -> trim offset {trim_start:.3f}s")
+            duration = planned_duration
+            if actual_duration > 0:
+                # Never render past the material we actually downloaded.
+                available = max(0.0, actual_duration - trim_start)
+                if available > 0:
+                    duration = min(planned_duration, available)
+                else:
+                    trim_start = 0.0
+                    duration = min(planned_duration, actual_duration)
+
+            # ---- Step 4: captions + single render ----
+            update_task(task_id, status='clipping', progress=float(20 + i * 25), speed="N/A", eta="rendering...")
+
+            # ASS captions for this clip's window (word-by-word, 2-3 words/burst)
+            ass_path = None
+            if captions:
+                clip_caps = [c for c in captions
+                             if actual_cut_start - 1.0 <= c["start"] < end + pad]
+                # Rebase onto the rendered timeline using the measured cut start + trim.
+                base = actual_cut_start + trim_start
+                rebased = [{"start": max(0.0, c["start"] - base), "dur": c.get("dur", 0),
+                            "text": c["text"]} for c in clip_caps]
+                ass_content = ai_helper.build_ass_captions(rebased, burned_in=burned_in)
+                ass_path = os.path.join(temp_dir, f"captions_{i}.ass")
+                with open(ass_path, "w", encoding="utf-8") as fh:
+                    fh.write(ass_content)
+
+            output_filename = f"gta6_short_{i+1}_{label}.mp4"
             output_path = os.path.join(save_dir, output_filename)
-            
-            # Clip command using ffmpeg (stream copy -ss before -i is extremely fast and accurate)
-            ffmpeg_args = [
-                APP_CONFIG.ffmpeg_bin, "-y",
-                "-ss", str(start),
-                "-to", str(end),
-                "-i", temp_full_path,
-                "-c", "copy",
-                output_path
-            ]
-            
-            p_ff = _run_subprocess(
-                ffmpeg_args,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE
+            # One truthful, per-clip hook line in the video header (never repeated verbatim)
+            hook_text = (r.get('hook') or '').strip()
+            if not hook_text:
+                title_line = (r.get('label') or '').strip()
+                hook_text = '' if title_line.lower().startswith('segment_') else title_line
+            render_cmd = ai_helper.build_render_command(
+                raw_path, output_path, trim_start, duration,
+                facecam=facecam, ass_path=ass_path, hook_text=hook_text[:60],
             )
+            p_ff = _run_subprocess(render_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             update_task(task_id, process=p_ff)
             p_ff.wait()
-            
             if p_ff.returncode != 0:
-                # If one clip fails or gets cancelled
                 if tasks.get(task_id, {}).get('status') == 'cancelled':
-                    cleanup_temp_files(temp_full_path, temp_dir)
                     return False, "Cancelled"
-                cleanup_temp_files(temp_full_path, temp_dir)
-                return False, f"FFmpeg error clipping segment '{label}' (exit code {p_ff.returncode})"
-                
-            # Progress calculation
-            progress = 90.0 + (10.0 * (i + 1) / len(enabled_regions))
-            update_task(task_id, progress=progress)
-            
-        cleanup_temp_files(temp_full_path, temp_dir)
+                err = (p_ff.stderr.decode(errors="ignore") if p_ff.stderr else "")[-500:]
+                return False, f"FFmpeg render failed for '{label}': {err}"
+
+            # ---- Step 5: one QA pass ----
+            update_task(task_id, status='clipping', progress=float(45 + i * 25), speed="N/A", eta="QA check...")
+            qa = ai_helper.qa_check_mp4(output_path)
+            # Two still previews from the FINAL render: early hook/reveal + later action.
+            # These are what the operator inspects for framing, caption accuracy and
+            # subtitle collisions (never a second full-length preview render).
+            preview_dir = os.path.join(temp_dir, f"previews_{i}")
+            times = (2.0, max(3.0, min(duration - 2.0, duration * 0.75)))
+            previews = ai_helper.make_still_previews(output_path, preview_dir, times=times)
+            qa["previews"] = previews
+            update_task(task_id, qa=qa)
+            if not qa.get("passed"):
+                print(f"[clip] QA warnings for {output_filename}: {qa.get('checks')}")
+
+            # Cleanup per-clip intermediates; leave only final MP4s in the output folder
+            for leftover in (raw_path, ass_path):
+                try:
+                    if leftover and os.path.exists(leftover):
+                        os.remove(leftover)
+                except Exception:
+                    pass
+            if not APP_CONFIG.keep_previews:
+                try:
+                    for f in glob.glob(os.path.join(preview_dir, "*")):
+                        os.remove(f)
+                    os.rmdir(preview_dir)
+                except Exception:
+                    pass
+
+            # Report the delivered file so the UI can list filename + duration.
+            try:
+                delivered = (tasks.get(task_id, {}).get('delivered') or [])
+                delivered.append({
+                    "path": output_path,
+                    "filename": output_filename,
+                    "duration": round(float(qa.get("duration") or duration), 2),
+                    "qa_passed": bool(qa.get("passed")),
+                })
+                update_task(task_id, delivered=delivered)
+            except Exception:
+                pass
+            update_task(task_id, progress=float(20 + (i + 1) * 25))
+
+        # Final cleanup of task scratch dir
+        try:
+            for f in glob.glob(os.path.join(temp_dir, "*")):
+                try:
+                    os.remove(f)
+                except Exception:
+                    pass
+            os.rmdir(temp_dir)
+        except Exception:
+            pass
         return True, None
-        
+
     except Exception as e:
-        cleanup_temp_files(temp_full_path, temp_dir)
+        try:
+            for f in glob.glob(os.path.join(temp_dir, "*")):
+                try:
+                    os.remove(f)
+                except Exception:
+                    pass
+        except Exception:
+            pass
         return False, str(e)
 
 def cleanup_temp_files(full_path, temp_dir):
@@ -507,15 +682,19 @@ def enqueue_download():
 
 @app.route('/api/clip', methods=['POST'])
 def enqueue_clip():
-    data = request.json
+    data = request.json or {}
     url = data.get('url')
     save_dir = _normalize_save_dir(data.get('save_dir'))
     regions = data.get('regions') # list of {start, end, label, enabled}
     title = data.get('title') or "YouTube Clip"
-    
+    # v4: face-cam PiP only when source has one; burned-in subtitle offset; captions from step 1
+    facecam = bool(data.get('facecam', False))
+    burned_in = bool(data.get('burned_in', False))
+    captions = data.get('captions') or []
+
     if not url or not regions:
         return jsonify({"error": "URL and regions are required"}), 400
-        
+
     task_id = f"clip_{int(time.time() * 1000)}"
     task = {
         'id': task_id,
@@ -524,6 +703,9 @@ def enqueue_clip():
         'type': 'clip',
         'regions': regions,
         'save_dir': save_dir,
+        'facecam': facecam,
+        'burned_in': burned_in,
+        'captions': captions,
         'status': 'pending',
         'progress': 0.0,
         'speed': 'N/A',
@@ -599,10 +781,69 @@ def ai_search():
     query = data.get('query')
     if not url or not query:
         return jsonify({"error": "URL and Query are required"}), 400
-        
+
     try:
         results = ai_helper.query_transcript(url, query)
         return jsonify(results)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# --- GTA 6 Shorts v4: transcript-first planning (Step 1-2) ---
+@app.route('/api/tools/check', methods=['GET'])
+def tools_check():
+    """Step 1: check ffmpeg/ffprobe/yt-dlp/youtube-transcript-api availability."""
+    return jsonify(ai_helper.check_tools())
+
+
+@app.route('/api/clips/plan', methods=['POST'])
+def clips_plan():
+    """
+    Step 1: fetch captions BEFORE video, plan 30-55s candidates, return clips.md.
+    Downloads nothing — no full video, no sections. This list is the deliverable
+    for user approval; rendering starts only on explicit command (Step 2).
+    Body: {url, max_clips=3, language='en'}
+    """
+    data = request.json or {}
+    url = data.get('url')
+    if not url:
+        return jsonify({"error": "URL is required"}), 400
+    max_clips = int(data.get('max_clips', 3) or 3)
+    language = data.get('language', 'en')
+    try:
+        captions = ai_helper.fetch_transcript_captions(url, lang=language)
+        if not captions:
+            return jsonify({"error": "No subtitles found for this video", "captions": [], "candidates": [], "clips_md": ""}), 200
+        candidates = ai_helper.plan_clip_candidates(captions, max_clips=max_clips)
+        # Mark clips already made so the same moments are not proposed twice.
+        already_made = [name.lower() for name in ai_helper.load_made_clips()]
+        for index, candidate in enumerate(candidates, 1):
+            slug = re.sub(r"[^a-z0-9]+", "_", candidate["title"].lower()).strip("_")[:40]
+            candidate["already_made"] = bool(slug) and any(
+                slug in name or name.startswith(f"gta6_short_{index}_") for name in already_made
+            )
+        clips_md = ai_helper.render_clips_markdown(candidates, video_url=url, already_made=already_made)
+        # Persist clips.md to scratch for the user (deliverable)
+        try:
+            os.makedirs(APP_CONFIG.scratch_dir, exist_ok=True)
+            with open(os.path.join(APP_CONFIG.scratch_dir, "clips.md"), "w", encoding="utf-8") as fh:
+                fh.write(clips_md)
+        except Exception:
+            pass
+        return jsonify({"captions": captions, "candidates": candidates, "clips_md": clips_md})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/clips/qa', methods=['POST'])
+def clips_qa():
+    """Step 5: QA a final MP4 (ffprobe + decode + loudness). Body: {path}"""
+    data = request.json or {}
+    path = data.get('path')
+    if not path:
+        return jsonify({"error": "path is required"}), 400
+    try:
+        return jsonify(ai_helper.qa_check_mp4(path))
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 

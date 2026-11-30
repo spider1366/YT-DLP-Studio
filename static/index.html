@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>YT-DLP Studio v2.0</title>
-    <meta name="description" content="Professional YouTube download and video clipping studio with AI-powered cut suggestions.">
+    <title>YT-DLP Studio v4 — GTA 6 Shorts</title>
+    <meta name="description" content="GTA 6 Shorts Generator v4: transcript-first planning, section downloads, vertical 1080x1920/60 render with Vice City captions.">
     <link rel="stylesheet" href="style.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,7 +20,7 @@
                 <polygon points="5,3 19,12 5,21" fill="#ff6b00"/>
             </svg>
             <span class="brand-name">YT-DLP Studio</span>
-            <span class="brand-version">v2.0.0</span>
+            <span class="brand-version">v4 · GTA 6 Shorts</span>
         </div>
     </div>
     <div class="topnav-center">
@@ -42,6 +42,20 @@
         <div class="nav-avatar" title="User">LCS</div>
     </div>
 </header>
+
+<!-- GTA 6 Shorts v4: 5-step workflow (script.md) -->
+<div class="workflow-bar" id="workflow-bar">
+    <span class="wf-step active" data-step="1">1 · Captions &amp; Plan</span>
+    <span class="wf-arrow">→</span>
+    <span class="wf-step" data-step="2">2 · Approve clips.md</span>
+    <span class="wf-arrow">→</span>
+    <span class="wf-step" data-step="3">3 · Download sections (1440p)</span>
+    <span class="wf-arrow">→</span>
+    <span class="wf-step" data-step="4">4 · Render 1080×1920/60</span>
+    <span class="wf-arrow">→</span>
+    <span class="wf-step" data-step="5">5 · QA &amp; Deliver</span>
+    <span class="wf-tools" id="tools-status" title="ffmpeg / ffprobe / yt-dlp / youtube-transcript-api">tools: checking…</span>
+</div>
 
 <!-- MAIN LAYOUT: Left Panel | Center Workspace | Right Panel -->
 <div class="app-layout">
@@ -119,10 +133,17 @@
                 </div>
             </div>
 
+            <div class="field-group v4-toggles">
+                <label class="check-row"><input type="checkbox" id="facecam-toggle"> Face-cam PiP 320×180 (only if source has one)</label>
+                <label class="check-row"><input type="checkbox" id="burned-toggle"> Source has burned-in subtitles (captions y≈1470)</label>
+                <label class="check-row"><input type="checkbox" id="captions-toggle" checked> Word-by-word ASS captions (y=1510)</label>
+            </div>
+
             <button class="btn-download-full" id="quick-download-btn" disabled>
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7,10 12,15 17,10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 Download Full Video
             </button>
+            <p class="hint-text v4-note">Shorts: plan clips first (Step 1), approve, then Export Selected renders 1080×1920/60.</p>
         </section>
 
         <div class="panel-divider"></div>
@@ -280,9 +301,12 @@
             <div class="clips-header">
                 <div class="clips-header-left">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12,2 15.09,8.26 22,9.27 17,14.14 18.18,21.02 12,17.77 5.82,21.02 7,14.14 2,9.27 8.91,8.26"/></svg>
-                    <span>AI Smart Clips</span>
+                    <span>AI Smart Clips · v4 transcript-first</span>
                 </div>
                 <div class="clips-header-right">
+                    <button class="btn-ai-generate" id="plan-clips-btn" disabled title="Step 1: fetch captions before video, plan 30-55s clips, write clips.md (no download)">
+                        Plan Clips (Step 1)
+                    </button>
                     <button class="btn-ai-generate" id="ai-generate-cuts-btn" disabled>
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12,2 15.09,8.26 22,9.27 17,14.14 18.18,21.02 12,17.77 5.82,21.02 7,14.14 2,9.27 8.91,8.26"/></svg>
                         Generate AI Cuts
@@ -314,6 +338,7 @@
             <div class="tab-headers">
                 <button class="tab-header active" data-tab="tab-regions">Clipping Regions</button>
                 <button class="tab-header" data-tab="tab-bookmarks">Bookmarks</button>
+                <button class="tab-header" data-tab="tab-clipsmd">clips.md (Step 1)</button>
             </div>
 
             <div class="tab-content active" id="tab-regions">
@@ -348,6 +373,14 @@
                 </div>
                 <div class="bookmarks-grid" id="bookmarks-list">
                     <p class="empty-text">No bookmarks added yet.</p>
+                </div>
+            </div>
+
+            <div class="tab-content" id="tab-clipsmd">
+                <div class="clipsmd-wrap">
+                    <p class="hint-text">Step 1 deliverable — review, then approve with “generate / make it / render / banao” or named clip numbers. Silence is not approval.</p>
+                    <pre id="clips-md-preview" class="clipsmd-pre">No plan yet. Click “Plan Clips (Step 1)” — captions are fetched before any video download.</pre>
+                    <label class="check-row"><input type="checkbox" id="clips-approved"> I approve these clips — unlock Export (Step 2)</label>
                 </div>
             </div>
         </div>

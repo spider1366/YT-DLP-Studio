@@ -42,6 +42,15 @@ const exportSelectedBtn = document.getElementById('export-selected-btn');
 const bookmarksList = document.getElementById('bookmarks-list');
 const addBookmarkBtn = document.getElementById('add-bookmark-btn');
 const aiGenerateCutsBtn = document.getElementById('ai-generate-cuts-btn');
+// v4: transcript-first planning + approval gate + render toggles
+const planClipsBtn = document.getElementById('plan-clips-btn');
+const clipsMdPreview = document.getElementById('clips-md-preview');
+const clipsApproved = document.getElementById('clips-approved');
+const facecamToggle = document.getElementById('facecam-toggle');
+const burnedToggle = document.getElementById('burned-toggle');
+const captionsToggle = document.getElementById('captions-toggle');
+let lastCaptions = []; // [{start,dur,text}] from Step 1, sent with clip export
+let clipsPlanApproved = false;
 
 const queueList = document.getElementById('queue-list');
 const saveDirInput = document.getElementById('save-dir');
@@ -107,6 +116,13 @@ btnClearAll.addEventListener('click', clearAllRegions);
 selectAllRegions.addEventListener('change', (e) => toggleSelectAll(e.target.checked));
 exportSelectedBtn.addEventListener('click', exportSelectedClips);
 aiGenerateCutsBtn.addEventListener('click', generateCutsViaAI);
+if (planClipsBtn) planClipsBtn.addEventListener('click', planClipsViaTranscript);
+if (clipsApproved) clipsApproved.addEventListener('change', (e) => {
+    clipsPlanApproved = e.target.checked;
+    updateExportGate();
+    setWorkflowStep(clipsPlanApproved ? 3 : 2);
+    setStatusText(clipsPlanApproved ? 'Clips approved — Export unlocked (Step 3)' : 'Approval revoked — Export locked (Step 2)', clipsPlanApproved ? '' : 'busy');
+});
 
 quickDownloadBtn.addEventListener('click', quickDownloadFull);
 toggleSettingsBtn.addEventListener('click', () => settingsPopover.classList.toggle('hidden'));
@@ -248,6 +264,22 @@ function updateQueueItemUI(task) {
         const badge = card.querySelector('.status-badge');
         badge.className = `status-badge status-${task.status}`;
         badge.innerText = task.status;
+
+        // v4 Step 5 delivery: filenames + durations (+ QA verdict) once rendered
+        const statsRow = card.querySelector('.queue-card-stats');
+        if (statsRow && Array.isArray(task.delivered) && task.delivered.length) {
+            let delivered = card.querySelector('.delivered-list');
+            if (!delivered) {
+                delivered = document.createElement('div');
+                delivered.className = 'delivered-list';
+                statsRow.after(delivered);
+            }
+            delivered.innerHTML = task.delivered.map(d => `
+                <div class="delivered-item">
+                    <span class="delivered-name" title="${d.path || ''}">${d.filename}</span>
+                    <span class="delivered-meta">${d.duration ? d.duration.toFixed(1) + 's' : ''} ${d.qa_passed ? '✓ QA' : 'QA check'}</span>
+                </div>`).join('');
+        }
         
         const actionCol = card.querySelector('.action-col');
         if (!['pending', 'downloading', 'clipping'].includes(task.status)) {
@@ -399,10 +431,81 @@ function enableEditorControls() {
     addBookmarkBtnAlt.disabled = false;
     btnRemoveSelected.disabled = false;
     btnClearAll.disabled = false;
-    exportSelectedBtn.disabled = false;
+    // v4 Step 2 gate: Export stays locked until clips.md is approved.
+    updateExportGate();
     addBookmarkBtn.disabled = false;
     aiGenerateCutsBtn.disabled = false;
+    if (planClipsBtn) planClipsBtn.disabled = false;
     quickDownloadBtn.disabled = false;
+}
+
+// v4 Step 2: nothing is downloaded until the plan is approved or regions are manual
+function updateExportGate() {
+    const hasPlan = lastCaptions.length > 0;
+    const allowed = clipsPlanApproved || !hasPlan;
+    exportSelectedBtn.disabled = clipRegions.length === 0 || !allowed;
+    exportSelectedBtn.title = allowed
+        ? 'Export enabled clips: sections only (<=1440p), render 1080x1920/60, QA'
+        : 'Approve clips.md first (Step 2) — no download before approval';
+}
+
+// v4 workflow stepper + tools check
+function setWorkflowStep(n) {
+    document.querySelectorAll('.wf-step').forEach(el => {
+        el.classList.toggle('active', parseInt(el.dataset.step, 10) === n);
+    });
+}
+fetch('/api/tools/check').then(r => r.json()).then(tools => {
+    const el = document.getElementById('tools-status');
+    if (!el) return;
+    const ok = Object.values(tools).every(Boolean);
+    el.textContent = 'tools: ' + Object.entries(tools).map(([k, v]) => `${k} ${v ? '✓' : '✗'}`).join(' · ');
+    el.style.color = ok ? 'var(--c-green)' : 'var(--c-red)';
+}).catch(() => { const el = document.getElementById('tools-status'); if (el) el.textContent = 'tools: unavailable'; });
+
+// v4 Step 1: transcript-first planning — captions BEFORE video, no download
+function planClipsViaTranscript() {
+    const url = videoUrlInput.value.trim();
+    if (!url) return;
+    setWorkflowStep(1);
+    setStatusText('Step 1: fetching captions (no video download)…', 'busy');
+    if (planClipsBtn) { planClipsBtn.disabled = true; planClipsBtn.textContent = 'Planning…'; }
+    fetch('/api/clips/plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, max_clips: 3 })
+    }).then(r => r.json()).then(data => {
+        if (planClipsBtn) { planClipsBtn.disabled = false; planClipsBtn.textContent = 'Plan Clips (Step 1)'; }
+        if (data.error && !data.candidates?.length) {
+            setStatusText(`Plan failed: ${data.error}`, 'error');
+            alert(`Plan failed: ${data.error}`);
+            return;
+        }
+        lastCaptions = data.captions || [];
+        if (clipsMdPreview) clipsMdPreview.textContent = data.clips_md || 'No candidates.';
+        // Load candidates as regions (30-55s, on segment boundaries)
+        (data.candidates || []).forEach(c => {
+            clipRegions.push({
+                id: Date.now() + Math.random(),
+                start: c.start, end: c.end,
+                label: c.title,          // row label / filename
+                hook: c.title,           // one truthful header hook per clip (Step 4)
+                rating: c.rating_stars,
+                enabled: true
+            });
+        });
+        activeRegionIndex = clipRegions.length ? clipRegions.length - 1 : null;
+        updateRegionsTable(); updateSelectionRangeDisplay(); drawTimeline();
+        updateExportGate();
+        setWorkflowStep(2);
+        setStatusText(`Step 1 done: ${data.candidates?.length || 0} candidates in clips.md — approve to continue (Step 2)`, 'busy');
+        // Switch to clips.md tab
+        document.querySelectorAll('.tab-header').forEach(h => h.classList.toggle('active', h.dataset.tab === 'tab-clipsmd'));
+        document.querySelectorAll('.tab-content').forEach(c => c.classList.toggle('active', c.id === 'tab-clipsmd'));
+    }).catch(() => {
+        if (planClipsBtn) { planClipsBtn.disabled = false; planClipsBtn.textContent = 'Plan Clips (Step 1)'; }
+        setStatusText('Plan failed: network error', 'error');
+    });
 }
 
 // Convert seconds to HH:MM:SS format
@@ -572,7 +675,8 @@ function drawTimelineRaw() {
         // Text name tag
         ctx.fillStyle = '#ffffff';
         ctx.font = '11px Inter, sans-serif';
-        ctx.fillText(region.label || `Segment ${idx+1}`, xStart + 10, 38);
+        const timelineLabel = `${region.rating ? region.rating + " " : ""}${region.label || `Segment ${idx+1}`}`;
+        ctx.fillText(timelineLabel, xStart + 10, 38);
     });
     
     // 4. Draw Bookmarks
@@ -769,6 +873,7 @@ function addNewRegion() {
 }
 
 function updateRegionsTable() {
+    if (typeof updateExportGate === 'function') updateExportGate();
     if (clipRegions.length === 0) {
         regionsList.innerHTML = `
             <tr class="empty-row">
@@ -793,6 +898,7 @@ function updateRegionsTable() {
             <td>${index + 1}</td>
             <td>
                 <input type="text" value="${region.label}" onchange="renameRegion(${index}, this.value)" style="margin-bottom:0; font-size:12px; width:180px">
+                ${region.rating ? `<span class="region-rating" title="clips.md rating">${region.rating}</span>` : ''}
             </td>
             <td style="font-family:var(--font-mono);">${formatTimeHHMMSS(region.start)}</td>
             <td style="font-family:var(--font-mono);">${formatTimeHHMMSS(region.end)}</td>
@@ -815,6 +921,8 @@ window.toggleRegion = function(idx, checked) {
 
 window.renameRegion = function(idx, label) {
     clipRegions[idx].label = label;
+    // The header hook stays truthful to the clip title (never clickbait it).
+    if (clipRegions[idx].hook) clipRegions[idx].hook = label;
     drawTimeline();
 };
 
@@ -831,6 +939,8 @@ window.duplicateRegion = function(idx) {
         start: orig.start,
         end: orig.end,
         label: `${orig.label} Copy`,
+        hook: `${orig.hook || orig.label} Copy`,
+        rating: orig.rating,
         enabled: true
     };
     clipRegions.splice(idx + 1, 0, dupl);
@@ -957,32 +1067,60 @@ function quickDownloadFull() {
 function exportSelectedClips() {
     const url = videoUrlInput.value.trim();
     if (!url) return;
-    
+
     const enabledClips = clipRegions.filter(r => r.enabled);
     if (enabledClips.length === 0) {
         alert("Please define and enable at least one clipping region first.");
         return;
     }
-    
+
+    // v4 Step 2 gate: nothing is downloaded until clips.md is approved.
+    if (lastCaptions.length > 0 && !clipsPlanApproved) {
+        alert("Step 2 required: review clips.md and tick “I approve these clips” before exporting.");
+        return;
+    }
+
+    // v4: default three clips unless the user asked for another number.
+    if (enabledClips.length > 3 && lastCaptions.length > 0) {
+        const keep = confirm(`You selected ${enabledClips.length} clips. The workflow defaults to 3.\n\nOK = export all ${enabledClips.length}, Cancel = export the first 3.`);
+        if (!keep) enabledClips.length = 3;
+    }
+
     const saveDir = saveDirInput.value.trim();
     const title = activeVideoTitle.innerText;
-    
+    const facecam = facecamToggle ? facecamToggle.checked : false;
+    const burnedIn = burnedToggle ? burnedToggle.checked : false;
+    const captions = captionsToggle ? captionsToggle.checked : true;
+
+    setWorkflowStep(3);
+    setStatusText('Step 3: downloading sections only (≤1440p)…', 'busy');
+
     fetch('/api/clip', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
             url: url,
             save_dir: saveDir,
-            regions: enabledClips,
-            title: `Export Clips: ${title}`
+            regions: enabledClips.map(r => ({
+                start: r.start, end: r.end, label: r.label,
+                hook: r.hook || r.label, enabled: r.enabled
+            })),
+            title: `Export Clips: ${title}`,
+            facecam: facecam,
+            burned_in: burnedIn,
+            captions: captions ? lastCaptions : []
         })
     })
     .then(res => res.json())
     .then(data => {
         if (data.error) {
             alert(`Error: ${data.error}`);
+            setStatusText(`Export failed: ${data.error}`, 'error');
+            return;
         }
-    });
+        setStatusText('Export queued — render 1080×1920/60 + QA will follow (Steps 4–5).', 'busy');
+    })
+    .catch(() => setStatusText('Export failed: network error', 'error'));
 }
 
 // ─── Right Panel Helpers ──────────────────────────────────────────────────
@@ -1071,6 +1209,7 @@ function generateCutsViaAI() {
                 start: parseFloat(sec.start.toFixed(2)),
                 end: parseFloat(sec.end.toFixed(2)),
                 label: sec.label.substring(0, 30) || `AI Suggestion`,
+                hook: sec.label.substring(0, 30) || `AI Suggestion`,
                 enabled: true
             };
             clipRegions.push(newRegion);
