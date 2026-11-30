@@ -5,3 +5,5 @@ torch==2.11.0
 transformers==5.8.1
 yt-dlp==2026.3.17
 youtube-transcript-api==1.2.5
+# Optional: speech-model fallback when a source has no caption track
+# (script.md step 1). Enable with `pip install faster-whisper` or an extra.

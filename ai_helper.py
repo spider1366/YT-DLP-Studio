@@ -592,6 +592,62 @@ def fetch_transcript_captions(video_url, lang="en"):
     return [c for c in captions if c["text"]]
 
 
+def transcribe_with_asr(video_url, language=None, max_seconds=None):
+    """
+    Fallback ONLY when no caption track exists: transcribe a small section with
+    a small-or-better speech model, then have the words checked by hand. This
+    is deliberately opt-in (needs faster-whisper/torch) and is never the default
+    path, because caption tracks are more accurate and free.
+    Returns [{start, dur, text}] or [] if the model is unavailable.
+    """
+    try:
+        from faster_whisper import WhisperModel
+    except Exception as exc:
+        print(f"[asr] faster-whisper unavailable, cannot transcribe: {exc}")
+        return []
+    model_name = os.environ.get("ASR_MODEL", "small")
+    scratch = tempfile.mkdtemp(dir=APP_CONFIG.scratch_dir, prefix="asr_")
+    audio_path = os.path.join(scratch, "audio.m4a")
+    try:
+        start = 0.0
+        end = float(max_seconds) if max_seconds else 1800.0
+        cmd = [
+            APP_CONFIG.yt_dlp_bin, "--no-part", "-f", "ba/b",
+            "--download-sections", f"*{start:.3f}-{end:.3f}",
+            "-x", "--audio-format", "m4a", "-o", os.path.join(scratch, "audio.%(ext)s"),
+            video_url,
+        ]
+        _subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+        if not os.path.exists(audio_path):
+            candidates = glob.glob(os.path.join(scratch, "audio.*"))
+            if not candidates:
+                return []
+            audio_path = candidates[0]
+        model = WhisperModel(model_name, device="cpu", compute_type="int8")
+        segments, _info = model.transcribe(audio_path, language=language, vad_filter=True)
+        captions = []
+        for segment in segments:
+            text = normalize_caption_text(segment.text)
+            if text:
+                captions.append({"start": float(segment.start),
+                                 "dur": max(0.0, float(segment.end) - float(segment.start)),
+                                 "text": text})
+        return captions
+    except Exception as exc:
+        print(f"[asr] transcription failed: {exc}")
+        return []
+    finally:
+        for path in glob.glob(os.path.join(scratch, "*")):
+            try:
+                os.remove(path)
+            except Exception:
+                pass
+        try:
+            os.rmdir(scratch)
+        except Exception:
+            pass
+
+
 def _syllable_count(word):
     """Rough syllable estimate for word-timing distribution (vowel groups)."""
     w = re.sub(r"[^a-zA-Z]", "", word.lower())

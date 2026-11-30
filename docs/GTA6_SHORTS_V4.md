@@ -118,7 +118,7 @@ After all clips pass, remove scratch and intermediate files; leave only final MP
 | Script step | App surface |
 |---|---|
 | 0. Tools check | `GET /api/tools/check` (workflow bar shows `ffmpeg / ffprobe / yt-dlp / youtube-transcript-api`) |
-| 1. Captions before video | `POST /api/clips/plan` → transcript via `youtube-transcript-api` (yt-dlp subtitle fallback), captions cached in `GTA6_SCRATCH_DIR`; **nothing is downloaded** |
+| 1. Captions before video | `POST /api/clips/plan` → transcript via `youtube-transcript-api` (yt-dlp subtitle fallback), captions cached in `GTA6_SCRATCH_DIR`; **nothing is downloaded**. If there is no caption track the UI offers the opt-in speech-model fallback (`asr_fallback`, `ASR_MODEL=small`) and the words are flagged for manual checking. |
 | 1. Clip list | `clips.md` written to `GTA6_SCRATCH_DIR` and shown in the **clips.md (Step 1)** tab; also returned as `clips_md` |
 | 2. Wait for the command | Export stays locked until “I approve these clips” is ticked; approval does not auto-render |
 | 3. Partial download | `POST /api/clip` → `yt-dlp --download-sections` with `bv*[height<=1440]`, ±3s padding, `--force-keyframes-at-cuts`, one ±3s retry, 1080p fallback |

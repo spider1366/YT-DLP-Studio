@@ -810,10 +810,16 @@ def clips_plan():
         return jsonify({"error": "URL is required"}), 400
     max_clips = int(data.get('max_clips', 3) or 3)
     language = data.get('language', 'en')
+    # Speech-model fallback is opt-in (it is slower and needs manual word checks).
+    use_asr = bool(data.get('asr_fallback', False))
     try:
         captions = ai_helper.fetch_transcript_captions(url, lang=language)
+        if not captions and use_asr:
+            captions = ai_helper.transcribe_with_asr(url, language=language)
         if not captions:
-            return jsonify({"error": "No subtitles found for this video", "captions": [], "candidates": [], "clips_md": ""}), 200
+            return jsonify({"error": "No subtitles found for this video", "captions": [],
+                            "candidates": [], "clips_md": "",
+                            "asr_attempted": use_asr}), 200
         candidates = ai_helper.plan_clip_candidates(captions, max_clips=max_clips)
         # Mark clips already made so the same moments are not proposed twice.
         already_made = [name.lower() for name in ai_helper.load_made_clips()]

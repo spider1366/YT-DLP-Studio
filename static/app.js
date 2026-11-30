@@ -464,7 +464,8 @@ fetch('/api/tools/check').then(r => r.json()).then(tools => {
 }).catch(() => { const el = document.getElementById('tools-status'); if (el) el.textContent = 'tools: unavailable'; });
 
 // v4 Step 1: transcript-first planning — captions BEFORE video, no download
-function planClipsViaTranscript() {
+function planClipsViaTranscript(options) {
+    const opts = options || {};
     const url = videoUrlInput.value.trim();
     if (!url) return;
     setWorkflowStep(1);
@@ -473,14 +474,21 @@ function planClipsViaTranscript() {
     fetch('/api/clips/plan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url, max_clips: 3 })
+        body: JSON.stringify({ url, max_clips: 3, asr_fallback: !!opts.asr_fallback })
     }).then(r => r.json()).then(data => {
-        if (planClipsBtn) { planClipsBtn.disabled = false; planClipsBtn.textContent = 'Plan Clips (Step 1)'; }
         if (data.error && !data.candidates?.length) {
             setStatusText(`Plan failed: ${data.error}`, 'error');
+            if (/no subtitles/i.test(data.error) && !data.asr_attempted) {
+                // Fallback per script.md: no caption track -> offer a small speech model.
+                if (confirm('No caption track for this video.\n\nTranscribe with a small speech model instead? (slower; check uncertain words by hand)')) {
+                    return planClipsViaTranscript({ asr_fallback: true });
+                }
+            }
+            if (planClipsBtn) { planClipsBtn.disabled = false; planClipsBtn.textContent = 'Plan Clips (Step 1)'; }
             alert(`Plan failed: ${data.error}`);
             return;
         }
+        if (planClipsBtn) { planClipsBtn.disabled = false; planClipsBtn.textContent = 'Plan Clips (Step 1)'; }
         lastCaptions = data.captions || [];
         if (clipsMdPreview) clipsMdPreview.textContent = data.clips_md || 'No candidates.';
         // Load candidates as regions (30-55s, on segment boundaries)
