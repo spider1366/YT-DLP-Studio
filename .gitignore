@@ -5,3 +5,6 @@ __pycache__/
 .cache/
 .tmp/
 /data/
+
+# GTA 6 Shorts v4 outputs and scratch
+gta6_shorts/
